@@ -284,33 +284,113 @@ function drawApple(now) {
 	ctx.lineWidth = 1;
 }
 
-function drawSnake(t) {
-	const n = state.snake.length;
-	const pts = state.snake.map((_, i) => segmentAt(i, t));
-	const color = i => `hsl(${lerp(100, 150, i / Math.max(1, n - 1))}, 60%, ${lerp(62, 34, i / Math.max(1, n - 1))}%)`;
-	const width = i => CELL * lerp(.82, .55, i / Math.max(1, n - 1));
-	ctx.lineCap = "round";
-	// Tail first, so the head is drawn on top.
-	for (let i = n - 1; i > 0; i--) {
-		ctx.strokeStyle = color(i); ctx.lineWidth = width(i);
+// Catmull-Rom through the segment centres, so the body is one smooth curve.
+function smoothPath(pts, perSeg) {
+	const out = [];
+	const P = i => pts[Math.max(0, Math.min(pts.length - 1, i))];
+	for (let i = 0; i < pts.length - 1; i++)
+		for (let j = 0; j < perSeg; j++) {
+			const u = j / perSeg, u2 = u * u, u3 = u2 * u;
+			const a = P(i - 1), b = P(i), c = P(i + 1), d = P(i + 2);
+			out.push([0, 1].map(k => .5 * (2 * b[k] + (-a[k] + c[k]) * u + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * u2 +
+			                                   (-a[k] + 3 * b[k] - 3 * c[k] + d[k]) * u3)));
+		}
+	out.push(pts[pts.length - 1].slice());
+	return out;
+}
+
+function drawSnake(t, now) {
+	const pts = state.snake.map((_, i) => segmentAt(i, t)).map(([x, y]) => [(x + .5) * CELL, (y + .5) * CELL]);
+	const path = smoothPath(pts, 6);
+	const m = path.length;
+	// Body width: full at the neck, tapering to a point at the tail.
+	const width = j => Math.max(2, CELL * .72 * (1 - .85 * Math.pow(j / Math.max(1, m - 1), 1.6)));
+	const left = [], right = [];
+	for (let j = 0; j < m; j++) {
+		const a = path[Math.max(0, j - 1)], b = path[Math.min(m - 1, j + 1)];
+		let tx = b[0] - a[0], ty = b[1] - a[1];
+		const len = Math.hypot(tx, ty) || 1;
+		tx /= len; ty /= len;
+		const w = width(j) / 2;
+		left.push([path[j][0] - ty * w, path[j][1] + tx * w]);
+		right.push([path[j][0] + ty * w, path[j][1] - tx * w]);
+	}
+	const outline = () => {
 		ctx.beginPath();
-		ctx.moveTo((pts[i][0] + .5) * CELL, (pts[i][1] + .5) * CELL);
-		ctx.lineTo((pts[i - 1][0] + .5) * CELL, (pts[i - 1][1] + .5) * CELL);
+		ctx.moveTo(left[0][0], left[0][1]);
+		left.forEach(p => ctx.lineTo(p[0], p[1]));
+		for (let j = m - 1; j >= 0; j--) ctx.lineTo(right[j][0], right[j][1]);
+		ctx.closePath();
+	};
+	ctx.lineJoin = "round";
+	outline();
+	ctx.strokeStyle = "#1f4d24"; ctx.lineWidth = 4; ctx.stroke();       // cartoon outline
+	ctx.fillStyle = "#5cbf4a"; ctx.fill();
+	// Spots along the back, alternating sides.
+	for (let j = 4; j < m - 3; j += 5) {
+		const side = (j / 5) % 2 ? .22 : -.22, w = width(j);
+		const [lx, ly] = left[j], [rx, ry] = right[j];
+		ctx.fillStyle = "#3d8f34";
+		ctx.beginPath();
+		ctx.ellipse(lerp(lx, rx, .5 + side), lerp(ly, ry, .5 + side), w * .2, w * .14, 0, 0, Math.PI * 2);
+		ctx.fill();
+	}
+	// Shine along the back.
+	ctx.strokeStyle = "rgba(255,255,255,.22)"; ctx.lineCap = "round";
+	for (let j = 0; j < m - 2; j++) {
+		ctx.lineWidth = width(j) * .16;
+		ctx.beginPath();
+		ctx.moveTo(lerp(path[j][0], left[j][0], .45), lerp(path[j][1], left[j][1], .45));
+		ctx.lineTo(lerp(path[j + 1][0], left[j + 1][0], .45), lerp(path[j + 1][1], left[j + 1][1], .45));
 		ctx.stroke();
 	}
-	const hx = (pts[0][0] + .5) * CELL, hy = (pts[0][1] + .5) * CELL;
-	ctx.fillStyle = color(0);
-	ctx.beginPath(); ctx.arc(hx, hy, width(0) / 2 + 1, 0, Math.PI * 2); ctx.fill();
-	// Eyes look the way the snake is heading.
-	const [dx, dy] = state.dir, px = -dy, py = dx;
-	for (const side of [-1, 1]) {
-		const ex = hx + dx * 5 + px * side * 6, ey = hy + dy * 5 + py * side * 6;
-		ctx.fillStyle = "#fff";
-		ctx.beginPath(); ctx.arc(ex, ey, 4, 0, Math.PI * 2); ctx.fill();
-		ctx.fillStyle = state.over ? "#c62828" : "#111";
-		ctx.beginPath(); ctx.arc(ex + dx * 1.5, ey + dy * 1.5, 2, 0, Math.PI * 2); ctx.fill();
+
+	// Head: an oval pointing the way the neck runs, so it turns smoothly through corners.
+	const [hx, hy] = path[0];
+	const nk = path[Math.min(m - 1, 3)];
+	let ang = Math.atan2(hy - nk[1], hx - nk[0]);
+	if (m < 2 || (hx === nk[0] && hy === nk[1])) ang = Math.atan2(state.dir[1], state.dir[0]);
+	ctx.save();
+	ctx.translate(hx, hy);
+	ctx.rotate(ang);
+	// Tongue flicks out for a moment every few seconds.
+	const flick = (now % 2600) < 260 && !state.over;
+	if (flick) {
+		ctx.strokeStyle = "#e53950"; ctx.lineWidth = 2.5; ctx.lineCap = "round";
+		ctx.beginPath();
+		ctx.moveTo(CELL * .45, 0); ctx.lineTo(CELL * .8, 0);
+		ctx.lineTo(CELL * .95, -4); ctx.moveTo(CELL * .8, 0); ctx.lineTo(CELL * .95, 4);
+		ctx.stroke();
 	}
-	ctx.lineWidth = 1;
+	ctx.beginPath();
+	ctx.ellipse(CELL * .05, 0, CELL * .55, CELL * .44, 0, 0, Math.PI * 2);
+	ctx.strokeStyle = "#1f4d24"; ctx.lineWidth = 4; ctx.stroke();
+	const hg = ctx.createRadialGradient(-CELL * .05, -CELL * .15, 2, 0, 0, CELL * .55);
+	hg.addColorStop(0, "#8fe07a"); hg.addColorStop(1, "#4fae3f");
+	ctx.fillStyle = hg; ctx.fill();
+	// Nostrils.
+	ctx.fillStyle = "#1f4d24";
+	for (const s of [-1, 1]) { ctx.beginPath(); ctx.arc(CELL * .45, s * 4, 1.6, 0, Math.PI * 2); ctx.fill(); }
+	// Big cartoon eyes; they blink now and then.
+	const blink = (now % 3700) < 120 && !state.over;
+	for (const s of [-1, 1]) {
+		const ex = CELL * .12, ey = s * CELL * .24;
+		ctx.fillStyle = "#fff"; ctx.strokeStyle = "#1f4d24"; ctx.lineWidth = 2;
+		ctx.beginPath(); ctx.ellipse(ex, ey, 7, blink ? 1.5 : 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+		if (blink) continue;
+		if (state.over) {                                // dizzy X eyes after a crash
+			ctx.strokeStyle = "#111"; ctx.lineWidth = 2;
+			ctx.beginPath(); ctx.moveTo(ex - 3.5, ey - 3.5); ctx.lineTo(ex + 3.5, ey + 3.5);
+			ctx.moveTo(ex + 3.5, ey - 3.5); ctx.lineTo(ex - 3.5, ey + 3.5); ctx.stroke();
+			continue;
+		}
+		ctx.fillStyle = "#111";
+		ctx.beginPath(); ctx.arc(ex + 2.5, ey, 3.8, 0, Math.PI * 2); ctx.fill();
+		ctx.fillStyle = "#fff";
+		ctx.beginPath(); ctx.arc(ex + 3.8, ey - 1.6, 1.4, 0, Math.PI * 2); ctx.fill();
+	}
+	ctx.restore();
+	ctx.lineWidth = 1; ctx.lineCap = "butt";
 }
 
 function drawEffects() {
@@ -331,7 +411,7 @@ function draw(now, t) {
 	drawBoard();
 	drawWalls();
 	drawApple(now);
-	drawSnake(t);
+	drawSnake(t, now);
 	drawEffects();
 	ctx.setTransform(k, 0, 0, k, 0, 0);
 	const v = ctx.createRadialGradient(SIZE / 2, SIZE / 2, SIZE * .35, SIZE / 2, SIZE / 2, SIZE * .75);
