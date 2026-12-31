@@ -62,6 +62,7 @@ function newGame() {
 		apple: null,
 		score: 0,
 		running: false,
+		paused: false,
 		over: false,
 		rand: rng(Date.now()),
 		acc: 0,
@@ -420,13 +421,30 @@ function draw(now, t) {
 	if (fx.flash) { ctx.fillStyle = `rgba(229,57,53,${fx.flash * .35})`; ctx.fillRect(0, 0, SIZE, SIZE); }
 }
 
+function drawPaused() {
+	ctx.fillStyle = "rgba(8,10,16,.6)";
+	ctx.fillRect(0, 0, SIZE, SIZE);
+	ctx.fillStyle = "#e8ecf2"; ctx.textAlign = "center";
+	ctx.font = "bold 44px system-ui, sans-serif";
+	ctx.fillText("Paused", SIZE / 2, SIZE / 2);
+	ctx.font = "18px system-ui, sans-serif";
+	ctx.fillText("P, Esc or Space to go on", SIZE / 2, SIZE / 2 + 34);
+}
+
+function setPaused(on) {
+	if (!state.running || state.paused === on) return;
+	state.paused = on;
+	state.queue = [];            // turns pressed before the pause do not fire after it
+	ui.msg.textContent = on ? "Paused." : "";
+}
+
 // Fixed-step loop: the game advances in whole ticks whatever the frame rate.
 let last = performance.now();
 function frame(now) {
 	const dt = Math.min(now - last, 250);
 	last = now;
 	const tick = MODES[mode].tickMs;
-	if (state.running) {
+	if (state.running && !state.paused) {
 		state.acc += dt;
 		while (state.acc >= tick && state.running) {
 			state.acc -= tick;
@@ -435,19 +453,26 @@ function frame(now) {
 	}
 	updateEffects(dt / 1000);
 	draw(now, state.running ? state.acc / tick : 1);
+	if (state.paused) drawPaused();
 	requestAnimationFrame(frame);
 }
 
 document.addEventListener("keydown", e => {
 	const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+	if (k === "p" || k === "Escape") {
+		e.preventDefault();
+		setPaused(!state.paused);
+		return;
+	}
 	if (k === " ") {
 		e.preventDefault();
+		if (state.paused) { setPaused(false); return; }
 		if (state.over) newGame();
 		if (!state.running) { state.running = true; ui.msg.textContent = ""; }
 		return;
 	}
 	const d = DIRS[k];
-	if (!d) return;
+	if (!d || state.paused) return;
 	e.preventDefault();
 	// Compare with the last queued turn, so two quick presses cannot reverse into the neck.
 	const prev = state.queue.length ? state.queue[state.queue.length - 1] : state.dir;
@@ -462,8 +487,11 @@ ui.modes.forEach(b => b.addEventListener("click", () => {
 	localStorage.setItem("snake.mode", mode);
 	b.blur();
 	newGame();
-	ui.msg.textContent = "Arrow keys or WASD to move. Space to start.";
+	ui.msg.textContent = "Arrow keys or WASD to move. Space to start, P to pause.";
 }));
+
+// Pause by itself when the window loses focus, so a stray click elsewhere does not cost a run.
+window.addEventListener("blur", () => setPaused(true));
 
 newGame();
 requestAnimationFrame(frame);
