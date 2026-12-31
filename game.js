@@ -14,9 +14,17 @@ const MODES = {
 const MIN_LENGTH = 2;            // the tail never breaks below this many squares
 
 const GRID = 20;                 // cells per side
+const SIZE = 600;                // board size in drawing units; the canvas is scaled to the screen
+const CELL = SIZE / GRID;
 const canvas = document.getElementById("board");
 const ctx = canvas.getContext("2d");
-const CELL = canvas.width / GRID;
+
+// Draw at the screen's real resolution, so the board stays sharp on a 4K screen too.
+function fitCanvas() {
+	const px = Math.round(canvas.getBoundingClientRect().width * (window.devicePixelRatio || 1));
+	if (px > 0 && canvas.width !== px) { canvas.width = canvas.height = px; }
+}
+window.addEventListener("resize", fitCanvas);
 
 const ui = {
 	score: document.getElementById("score"),
@@ -61,7 +69,9 @@ function newGame() {
 		timerMax: 0,                     // this apple's full time (route + spare)
 		timerLeft: 0,
 		walls: new Map(),        // "x,y" -> apples left to eat (Infinity = for good)
+		prev: null,              // positions before the last tick, for smooth movement
 	};
+	state.prev = state.snake.map(p => p.slice());
 	placeApple();
 	updateHud();
 }
@@ -122,19 +132,25 @@ function breakTail() {
 	for (let i = 0; i < n; i++) {
 		const [x, y] = state.snake.pop();
 		state.walls.set(x + "," + y, m.wallApples || Infinity);
+		burst(x, y, 10, ["#9aa3b5", "#6b7385"], 1.5);
 	}
+	if (n) fx.shake = Math.max(fx.shake, 4);
 }
 
 // Called when an apple is eaten.
 function crumbleWalls() {
 	state.walls.forEach((left, k) => {
 		if (left === Infinity) return;
-		if (left <= 1) state.walls.delete(k);
-		else state.walls.set(k, left - 1);
+		if (left <= 1) {
+			state.walls.delete(k);
+			const [x, y] = k.split(",").map(Number);
+			burst(x, y, 14, ["#9aa3b5", "#c4cad6", "#6b7385"], 2);
+		} else state.walls.set(k, left - 1);
 	});
 }
 
 function step() {
+	state.prev = state.snake.map(p => p.slice());
 	if (state.queue.length) state.dir = state.queue.shift();
 	const [hx, hy] = state.snake[0];
 	const nx = hx + state.dir[0], ny = hy + state.dir[1];
@@ -149,6 +165,8 @@ function step() {
 	state.snake.unshift([nx, ny]);
 	if (eats) {
 		state.score++;
+		burst(nx, ny, 18, ["#ff5252", "#ffcc4d", "#ff8a65"], 3);
+		floaters.push({ x: (nx + .5) * CELL, y: ny * CELL, text: "+1", life: 1 });
 		const m = MODES[mode];
 		if (m.timerMs) state.spareMs = Math.max(m.minMs, state.spareMs - m.shrinkMs);
 		crumbleWalls();
@@ -161,6 +179,8 @@ function step() {
 }
 
 function gameOver() {
+	fx.shake = 12;
+	fx.flash = 1;
 	state.running = false;
 	state.over = true;
 	const key = "snake.best." + mode;
@@ -175,43 +195,149 @@ function updateHud() {
 	ui.modes.forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
 }
 
-function draw() {
-	ctx.fillStyle = "#0b0e14";
-	ctx.fillRect(0, 0, canvas.width, canvas.height);
-	ctx.strokeStyle = "#151b26";
-	for (let i = 1; i < GRID; i++) {
-		ctx.beginPath(); ctx.moveTo(i * CELL, 0); ctx.lineTo(i * CELL, canvas.height); ctx.stroke();
-		ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(canvas.width, i * CELL); ctx.stroke();
+// ---------------------------------------------------------------------------
+// Looks only: nothing below changes the game, so cosmetic randomness may use Math.random.
+
+const fx = { shake: 0, flash: 0 };     // screen shake in units, red flash 0..1
+let particles = [];                    // {x, y, vx, vy, life, color, size}
+let floaters = [];                     // "+1" texts: {x, y, text, life}
+
+function burst(cx, cy, n, colors, speed) {
+	for (let i = 0; i < n; i++) {
+		const a = Math.random() * Math.PI * 2, v = (.4 + Math.random()) * speed * 60;
+		particles.push({ x: (cx + .5) * CELL, y: (cy + .5) * CELL, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+		                 life: 1, color: colors[i % colors.length], size: 2 + Math.random() * 3 });
 	}
+}
+
+function updateEffects(sec) {
+	particles = particles.filter(p => (p.life -= sec * 1.6) > 0);
+	particles.forEach(p => { p.x += p.vx * sec; p.y += p.vy * sec; p.vy += 220 * sec; });
+	floaters = floaters.filter(f => (f.life -= sec * 1.2) > 0);
+	floaters.forEach(f => { f.y -= 40 * sec; });
+	fx.shake = Math.max(0, fx.shake - sec * 40);
+	fx.flash = Math.max(0, fx.flash - sec * 2.5);
+}
+
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// Where segment i is drawn this frame: between where it was and where it is.
+function segmentAt(i, t) {
+	const to = state.snake[i];
+	const from = state.prev[i] || state.prev[state.prev.length - 1] || to;
+	return [lerp(from[0], to[0], t), lerp(from[1], to[1], t)];
+}
+
+function drawBoard() {
+	for (let y = 0; y < GRID; y++)
+		for (let x = 0; x < GRID; x++) {
+			ctx.fillStyle = (x + y) % 2 ? "#0e131c" : "#111724";
+			ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+		}
+}
+
+function drawWalls() {
 	state.walls.forEach((left, k) => {
 		const [x, y] = k.split(",").map(Number);
-		// A crumbling wall shows its last apple by turning faint.
-		ctx.globalAlpha = left === 1 ? .45 : 1;
-		ctx.fillStyle = "#7a8394";
-		ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+		const px = x * CELL + 1, py = y * CELL + 1, w = CELL - 2;
+		ctx.globalAlpha = left === 1 ? .55 : 1;
+		ctx.fillStyle = "#6b7385";
+		ctx.fillRect(px, py, w, w);
+		ctx.fillStyle = "#8e97a9";                 // light top and left edge
+		ctx.fillRect(px, py, w, 4); ctx.fillRect(px, py, 4, w);
+		ctx.fillStyle = "#4a5160";                 // dark bottom and right edge
+		ctx.fillRect(px, py + w - 4, w, 4); ctx.fillRect(px + w - 4, py, 4, w);
+		if (left === 1) {                          // cracks: one more apple and it is gone
+			ctx.strokeStyle = "#2b303a"; ctx.lineWidth = 2;
+			ctx.beginPath();
+			ctx.moveTo(px + w * .2, py + w * .15); ctx.lineTo(px + w * .5, py + w * .5); ctx.lineTo(px + w * .35, py + w * .85);
+			ctx.moveTo(px + w * .5, py + w * .5); ctx.lineTo(px + w * .85, py + w * .6);
+			ctx.stroke(); ctx.lineWidth = 1;
+		}
 	});
 	ctx.globalAlpha = 1;
-	if (state.apple) {
-		ctx.fillStyle = "#e53935";
+}
+
+function drawApple(now) {
+	if (!state.apple) return;
+	const cx = (state.apple[0] + .5) * CELL, cy = (state.apple[1] + .5) * CELL;
+	const r = CELL * .36 * (1 + .06 * Math.sin(now / 180));
+	const g = ctx.createRadialGradient(cx - r * .35, cy - r * .35, r * .1, cx, cy, r);
+	g.addColorStop(0, "#ff8a80"); g.addColorStop(.5, "#e53935"); g.addColorStop(1, "#9b1c1c");
+	ctx.fillStyle = g;
+	ctx.beginPath(); ctx.arc(cx, cy + 1, r, 0, Math.PI * 2); ctx.fill();
+	ctx.strokeStyle = "#6d4c2f"; ctx.lineWidth = 2.5;                       // stem
+	ctx.beginPath(); ctx.moveTo(cx, cy - r * .7); ctx.lineTo(cx + 2, cy - r * 1.25); ctx.stroke();
+	ctx.fillStyle = "#66bb6a";                                              // leaf
+	ctx.beginPath(); ctx.ellipse(cx + 6, cy - r * 1.1, 5, 2.5, -.5, 0, Math.PI * 2); ctx.fill();
+	ctx.fillStyle = "rgba(255,255,255,.55)";                                // shine
+	ctx.beginPath(); ctx.arc(cx - r * .4, cy - r * .3, r * .18, 0, Math.PI * 2); ctx.fill();
+	if (MODES[mode].timerMs) {
+		// Countdown ring: the arc that is left is the time that is left.
+		const f = Math.max(0, state.timerLeft / state.timerMax);
+		ctx.strokeStyle = f > .5 ? "#ffcc4d" : f > .25 ? "#ff9800" : "#ff5252";
+		ctx.lineWidth = 3;
 		ctx.beginPath();
-		ctx.arc((state.apple[0] + .5) * CELL, (state.apple[1] + .5) * CELL, CELL * .4, 0, Math.PI * 2);
-		ctx.fill();
-		if (MODES[mode].timerMs) {
-			// Countdown ring: the arc that is left is the time that is left.
-			const f = Math.max(0, state.timerLeft / state.timerMax);
-			ctx.strokeStyle = f > .5 ? "#ffcc4d" : f > .25 ? "#ff9800" : "#ff5252";
-			ctx.lineWidth = 3;
-			ctx.beginPath();
-			ctx.arc((state.apple[0] + .5) * CELL, (state.apple[1] + .5) * CELL, CELL * .55,
-			        -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2);
-			ctx.stroke();
-			ctx.lineWidth = 1;
-		}
+		ctx.arc(cx, cy, CELL * .58, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2);
+		ctx.stroke();
 	}
-	state.snake.forEach(([x, y], i) => {
-		ctx.fillStyle = i === 0 ? "#8bd17c" : "#4caf50";
-		ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+	ctx.lineWidth = 1;
+}
+
+function drawSnake(t) {
+	const n = state.snake.length;
+	const pts = state.snake.map((_, i) => segmentAt(i, t));
+	const color = i => `hsl(${lerp(100, 150, i / Math.max(1, n - 1))}, 60%, ${lerp(62, 34, i / Math.max(1, n - 1))}%)`;
+	const width = i => CELL * lerp(.82, .55, i / Math.max(1, n - 1));
+	ctx.lineCap = "round";
+	// Tail first, so the head is drawn on top.
+	for (let i = n - 1; i > 0; i--) {
+		ctx.strokeStyle = color(i); ctx.lineWidth = width(i);
+		ctx.beginPath();
+		ctx.moveTo((pts[i][0] + .5) * CELL, (pts[i][1] + .5) * CELL);
+		ctx.lineTo((pts[i - 1][0] + .5) * CELL, (pts[i - 1][1] + .5) * CELL);
+		ctx.stroke();
+	}
+	const hx = (pts[0][0] + .5) * CELL, hy = (pts[0][1] + .5) * CELL;
+	ctx.fillStyle = color(0);
+	ctx.beginPath(); ctx.arc(hx, hy, width(0) / 2 + 1, 0, Math.PI * 2); ctx.fill();
+	// Eyes look the way the snake is heading.
+	const [dx, dy] = state.dir, px = -dy, py = dx;
+	for (const side of [-1, 1]) {
+		const ex = hx + dx * 5 + px * side * 6, ey = hy + dy * 5 + py * side * 6;
+		ctx.fillStyle = "#fff";
+		ctx.beginPath(); ctx.arc(ex, ey, 4, 0, Math.PI * 2); ctx.fill();
+		ctx.fillStyle = state.over ? "#c62828" : "#111";
+		ctx.beginPath(); ctx.arc(ex + dx * 1.5, ey + dy * 1.5, 2, 0, Math.PI * 2); ctx.fill();
+	}
+	ctx.lineWidth = 1;
+}
+
+function drawEffects() {
+	particles.forEach(p => {
+		ctx.globalAlpha = p.life; ctx.fillStyle = p.color;
+		ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
 	});
+	ctx.font = "bold 20px system-ui, sans-serif"; ctx.textAlign = "center";
+	floaters.forEach(f => { ctx.globalAlpha = f.life; ctx.fillStyle = "#ffcc4d"; ctx.fillText(f.text, f.x, f.y); });
+	ctx.globalAlpha = 1;
+}
+
+function draw(now, t) {
+	fitCanvas();
+	const k = canvas.width / SIZE;
+	const sx = (Math.random() - .5) * fx.shake, sy = (Math.random() - .5) * fx.shake;
+	ctx.setTransform(k, 0, 0, k, sx * k, sy * k);
+	drawBoard();
+	drawWalls();
+	drawApple(now);
+	drawSnake(t);
+	drawEffects();
+	ctx.setTransform(k, 0, 0, k, 0, 0);
+	const v = ctx.createRadialGradient(SIZE / 2, SIZE / 2, SIZE * .35, SIZE / 2, SIZE / 2, SIZE * .75);
+	v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,.45)");
+	ctx.fillStyle = v; ctx.fillRect(0, 0, SIZE, SIZE);                    // vignette
+	if (fx.flash) { ctx.fillStyle = `rgba(229,57,53,${fx.flash * .35})`; ctx.fillRect(0, 0, SIZE, SIZE); }
 }
 
 // Fixed-step loop: the game advances in whole ticks whatever the frame rate.
@@ -219,15 +345,16 @@ let last = performance.now();
 function frame(now) {
 	const dt = Math.min(now - last, 250);
 	last = now;
+	const tick = MODES[mode].tickMs;
 	if (state.running) {
 		state.acc += dt;
-		const tick = MODES[mode].tickMs;
 		while (state.acc >= tick && state.running) {
 			state.acc -= tick;
 			step();
 		}
 	}
-	draw();
+	updateEffects(dt / 1000);
+	draw(now, state.running ? state.acc / tick : 1);
 	requestAnimationFrame(frame);
 }
 
